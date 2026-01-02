@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hostel Pro: Smart Split</title>
+    <style>
+        :root { --primary: #2563eb; --secondary: #64748b; --bg: #f1f5f9; }
+        body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); margin: 0; padding: 15px; }
+        .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        h2, h3 { margin-top: 0; color: var(--primary); }
+        input, select, button { width: 100%; padding: 12px; margin: 8px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
+        button { background: var(--primary); color: white; border: none; font-weight: bold; cursor: pointer; }
+        .member-chip { display: inline-block; background: #e2e8f0; padding: 5px 12px; border-radius: 20px; margin: 4px; font-size: 14px; }
+        .checkbox-group { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+        .checkbox-item { display: flex; align-items: center; gap: 5px; background: #f8fafc; padding: 8px; border-radius: 6px; border: 1px solid #e2e8f0; }
+        .checkbox-item input { width: auto; margin: 0; }
+        .expense-item { border-bottom: 1px solid #eee; padding: 10px 0; display: flex; justify-content: space-between; align-items: center; }
+        .summary-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px dashed #cbd5e1; }
+        .owed { color: #dc2626; } .gets { color: #16a34a; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+
+    <div class="card">
+        <h2>1. Hostel Members</h2>
+        <div style="display: flex; gap: 5px;">
+            <input type="text" id="newMemberName" placeholder="Add Name (e.g. Alex)">
+            <button onclick="addMember()" style="width: 80px;">Add</button>
+        </div>
+        <div id="memberList"></div>
+    </div>
+
+    <div class="card">
+        <h2>2. Record Expense</h2>
+        <select id="payer">
+            <option value="">Who paid?</option>
+        </select>
+        <input type="number" id="totalAmount" placeholder="Total Amount">
+        <input type="text" id="description" placeholder="What was bought?">
+        
+        <label><b>Split Strategy:</b></label>
+        <select id="splitType" onchange="toggleSplitView()">
+            <option value="equal">Split Equally</option>
+            <option value="manual">Specific Amounts</option>
+        </select>
+
+        <div id="participantSection">
+            <label><b>Split Among:</b></label>
+            <div id="memberCheckboxes" class="checkbox-group"></div>
+        </div>
+
+        <button onclick="saveExpense()">Save Expense</button>
+    </div>
+
+    <div class="card">
+        <h3>Final Balances</h3>
+        <div id="balanceSheet"></div>
+        <button style="background: var(--secondary); margin-top: 15px;" onclick="resetAll()">Clear Month</button>
+    </div>
+
+<script>
+    let data = JSON.parse(localStorage.getItem('hostel_v2')) || { members: [], expenses: [] };
+
+    function addMember() {
+        const name = document.getElementById('newMemberName').value.trim();
+        if (name && !data.members.includes(name)) {
+            data.members.push(name);
+            document.getElementById('newMemberName').value = '';
+            refreshUI();
+        }
+    }
+
+    function toggleSplitView() {
+        const type = document.getElementById('splitType').value;
+        renderCheckboxes(type);
+    }
+
+    function renderCheckboxes(type) {
+        const container = document.getElementById('memberCheckboxes');
+        container.innerHTML = '';
+        data.members.forEach(m => {
+            const div = document.createElement('div');
+            div.className = 'checkbox-item';
+            if (type === 'equal') {
+                div.innerHTML = `<input type="checkbox" checked value="${m}"> ${m}`;
+            } else {
+                div.innerHTML = `${m}: <input type="number" class="manual-amt" data-name="${m}" placeholder="0" style="width:70px; padding:5px; margin:0">`;
+            }
+            container.appendChild(div);
+        });
+    }
+
+    function saveExpense() {
+        const payer = document.getElementById('payer').value;
+        const total = parseFloat(document.getElementById('totalAmount').value);
+        const desc = document.getElementById('description').value;
+        const type = document.getElementById('splitType').value;
+
+        if (!payer || !total) return alert("Fill required fields");
+
+        let splits = {};
+        if (type === 'equal') {
+            const selected = Array.from(document.querySelectorAll('#memberCheckboxes input:checked')).map(i => i.value);
+            const share = total / selected.length;
+            selected.forEach(s => splits[s] = share);
+        } else {
+            document.querySelectorAll('.manual-amt').forEach(input => {
+                const amt = parseFloat(input.value) || 0;
+                if (amt > 0) splits[input.dataset.name] = amt;
+            });
+        }
+
+        data.expenses.push({ payer, total, desc, splits, date: new Date() });
+        localStorage.setItem('hostel_v2', JSON.stringify(data));
+        alert("Expense Saved!");
+        refreshUI();
+    }
+
+    function refreshUI() {
+        localStorage.setItem('hostel_v2', JSON.stringify(data));
+        
+        // Update Member Dropdowns/Chips
+        const payerSelect = document.getElementById('payer');
+        payerSelect.innerHTML = '<option value="">Who paid?</option>';
+        const memberList = document.getElementById('memberList');
+        memberList.innerHTML = '';
+
+        data.members.forEach(m => {
+            payerSelect.innerHTML += `<option value="${m}">${m}</option>`;
+            memberList.innerHTML += `<span class="member-chip">${m}</span>`;
+        });
+
+        renderCheckboxes(document.getElementById('splitType').value);
+        calculateBalances();
+    }
+
+    function calculateBalances() {
+        let balances = {}; // Positive means they get money back, negative means they owe
+        data.members.forEach(m => balances[m] = 0);
+
+        data.expenses.forEach(exp => {
+            // Payer gets credit
+            balances[exp.payer] += exp.total;
+            // Participants get debited
+            for (let member in exp.splits) {
+                balances[member] -= exp.splits[member];
+            }
+        });
+
+        const sheet = document.getElementById('balanceSheet');
+        sheet.innerHTML = '';
+        for (let m in balances) {
+            const b = balances[m];
+            const statusClass = b >= 0 ? 'gets' : 'owed';
+            const statusText = b >= 0 ? 'Gets back' : 'Owes';
+            sheet.innerHTML += `
+                <div class="summary-row">
+                    <span><b>${m}</b></span>
+                    <span class="${statusClass}">${statusText} ₹${Math.abs(b).toFixed(2)}</span>
+                </div>`;
+        }
+    }
+
+    function resetAll() {
+        if(confirm("Delete everything?")) {
+            data = { members: [], expenses: [] };
+            refreshUI();
+        }
+    }
+
+    refreshUI();
+</script>
+</body>
+</html>
